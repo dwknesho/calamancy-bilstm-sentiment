@@ -34,8 +34,9 @@ models/
 notebooks/
   explore_data.ipynb      loads FiReCS, cleans text, creates the train/val/test split
 results/
-  development/<tagger>/   experiments used to CHOOSE the design (validation set)
-  final/                  final thesis runs on the test set (created in the final round)
+  development/<tagger>/   experiments used to CHOOSE the design (validation set, Ch4 Table 4.6)
+  final/                  final thesis runs on the test set (the Chapter 4 results)
+walkthrough/              learning scripts: step1 shows the data, step2 re-checks a final run
 src/
   preprocessing.py        text cleaning + stratified train/val split
   tokenization.py         calamanCy tagging (tokens, POS, dep, morph, lemma)
@@ -50,7 +51,7 @@ src/
   run_sweep.py            MAIN SCRIPT: runs several seeds and compares the models
   run_experiment.py       one training run (quick checks)
   compare_configs.py      Phase 3: compares training-setting configs, applies the selection rule
-  inspect_tags.py         compares calamanCy taggers' tag quality (no training)
+  analyze_results.py      Chapter 4 tables, figures and t-tests from the saved final runs
   quiet.py                hides library noise, keeps terminal output live
 ```
 

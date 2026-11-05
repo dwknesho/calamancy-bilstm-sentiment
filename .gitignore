@@ -6,4 +6,16 @@ __pycache__/
 .ipynb_checkpoints/
 *.bin
 *.bin.gz
-docs/EXPERIMENT_LOG.md
+
+# local-only working folders
+docs/
+experiments/
+
+# editor, environment and OS files
+.vscode/
+.venv/
+venv/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store

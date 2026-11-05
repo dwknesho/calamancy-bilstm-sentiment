@@ -76,7 +76,8 @@ def train_model(
     verbose: bool = True,
 ):
     """Adam/AdamW + CrossEntropyLoss, early stopping on `monitor` (val_loss or
-    val_f1). Returns (best_model_state, history)."""
+    val_f1). Returns (best_model_state, history). With val_dataset=None it trains
+    for exactly max_epochs and returns the final weights (no early stopping)."""
     if monitor not in ("val_loss", "val_f1"):
         raise ValueError("monitor must be 'val_loss' or 'val_f1'")
 
@@ -86,7 +87,7 @@ def train_model(
     train_loader = DataLoader(
         train_dataset, batch_size=batch_size, shuffle=True, collate_fn=collate_fn
     )
-    val_loader = DataLoader(
+    val_loader = None if val_dataset is None else DataLoader(
         val_dataset, batch_size=batch_size, shuffle=False, collate_fn=collate_fn
     )
 
@@ -105,6 +106,14 @@ def train_model(
     for epoch in range(1, max_epochs + 1):
         t0 = time.time()
         train_loss, train_acc, train_f1 = _run_epoch(model, train_loader, criterion, optimizer, device)
+        if val_loader is None:
+            epoch_time = time.time() - t0
+            history.append({"epoch": epoch, "train_loss": train_loss, "train_acc": train_acc,
+                            "train_f1": train_f1, "seconds": epoch_time})
+            if verbose:
+                print(f"epoch {epoch:2d} | train_loss {train_loss:.4f} acc {train_acc:.4f} "
+                      f"f1 {train_f1:.4f} | {epoch_time:.1f}s")
+            continue
         val_loss, val_acc, val_f1 = _run_epoch(model, val_loader, criterion, None, device)
         epoch_time = time.time() - t0
 
@@ -135,6 +144,11 @@ def train_model(
                 if verbose:
                     print(f"Early stopping at epoch {epoch} (patience={patience}).")
                 break
+
+    if val_loader is None:
+        if verbose:
+            print(f"Trained a fixed {max_epochs} epochs (no validation set, no early stopping).")
+        return copy.deepcopy(model.state_dict()), history
 
     if verbose:
         print(f"Best epoch: {best_epoch} ({monitor}={best_score:.4f})")
