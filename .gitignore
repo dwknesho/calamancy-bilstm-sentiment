@@ -19,3 +19,18 @@ venv/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# generated predictions (rebuild with the command in the README)
+results/final_predictions/
+
+# large generated files, in case they end up outside data/ or models/
+*.pkl
+*.npy
+*.pth
+*.ckpt
+
+# other editor and tool files
+.idea/
+.pytest_cache/
+*.egg-info/
+.env
