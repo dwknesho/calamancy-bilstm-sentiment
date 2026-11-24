@@ -1,10 +1,7 @@
-"""
-Aggregates the 30 saved per-seed test-set runs of each model into the
-confusion matrix, per-class true/false positives and negatives, overall
-metrics, and the paired/one-sample t-tests used in Chapter IV. Reads the
-already-saved metrics.json files -- trains nothing.
-"""
+# Reads the 30 saved final runs of each model and prints the confusion matrices, metrics and t-tests.
+# Also saves the figures (PNG) and a per-run macro F1 table (CSV). Trains nothing.
 import argparse
+import csv
 import glob
 import itertools
 import json
@@ -28,11 +25,12 @@ OVERALL_KEYS = ["accuracy", "macro_averaged_accuracy", "macro_precision", "macro
                 "macro_f1", "weighted_precision", "weighted_recall", "weighted_f1"]
 BENCHMARK_F1 = 0.84  # Cosme & De Leon (2024), weighted F1, test-set only
 
-# Ch3-A Hypothesis 1's metric scope: Accuracy, Precision, Recall, and F1-Score.
+# Metrics compared in the paired t-tests (proposed vs baseline).
 HYPOTHESIS1_KEYS = [("accuracy", "Accuracy"), ("macro_precision", "Macro Precision"),
                     ("macro_recall", "Macro Recall"), ("macro_f1", "Macro F1")]
 
 
+# reads the saved metrics.json of every seed for one model
 def load_runs(tagger: str, label: str, split: str):
     filename = "metrics.json" if split == "test" else "metrics_val.json"
     pattern = os.path.join(results_dir(tagger, CHOSEN_REG, split), label, "seed_*", filename)
@@ -44,13 +42,13 @@ def load_runs(tagger: str, label: str, split: str):
     return runs
 
 
+# confusion matrix averaged over the runs (rows = true label, columns = predicted)
 def mean_confusion_matrix(runs) -> np.ndarray:
-    """(3, 3) counts, averaged over runs. Rows = true label, columns = predicted."""
     return np.array([r["confusion_matrix"] for r in runs], dtype=float).mean(axis=0)
 
 
+# TP, FP, FN, TN and precision/recall/F1 of each class, taken from the confusion matrix
 def per_class_breakdown(cm: np.ndarray) -> list[dict]:
-    """One-vs-rest TP/FP/FN/TN and precision/recall/F1 for each class, from the matrix."""
     total = cm.sum()
     rows = []
     for i, name in enumerate(CLASS_NAMES):
@@ -66,18 +64,36 @@ def per_class_breakdown(cm: np.ndarray) -> list[dict]:
     return rows
 
 
+# mean and SD of each overall metric across the runs
 def overall_stats(runs) -> dict:
     return {k: (statistics.mean(r[k] for r in runs),
                 statistics.stdev(r[k] for r in runs) if len(runs) > 1 else 0.0)
             for k in OVERALL_KEYS}
 
 
+# maps seed -> score, so two models can be paired by seed
 def by_seed(runs, key: str) -> dict:
     return {r["config"]["seed"]: r[key] for r in runs}
 
 
+# Shapiro-Wilk normality test (gives nan if it cannot be computed)
+def shapiro_wilk(values) -> tuple[float, float]:
+    if len(values) < 3 or len(set(values)) < 2:
+        return float("nan"), float("nan")
+    w, p = spstats.shapiro(values)
+    return float(w), float(p)
+
+
+# 95% confidence interval of a mean (t-distribution)
+def mean_ci95(values) -> tuple[float, float]:
+    n = len(values)
+    mean_v = statistics.mean(values)
+    half = (spstats.t.ppf(0.975, n - 1) * statistics.stdev(values) / math.sqrt(n)) if n > 1 else 0.0
+    return mean_v - half, mean_v + half
+
+
+# paired t-test of model A vs model B, matched by seed, with CI and number of wins
 def paired_comparison(label_a: str, runs_a, label_b: str, runs_b, key: str = "macro_f1") -> dict:
-    """Paired t-test between two models, matched by seed (not list order)."""
     a_by_seed, b_by_seed = by_seed(runs_a, key), by_seed(runs_b, key)
     seeds = sorted(set(a_by_seed) & set(b_by_seed))
     a = [a_by_seed[s] for s in seeds]
@@ -91,16 +107,11 @@ def paired_comparison(label_a: str, runs_a, label_b: str, runs_b, key: str = "ma
     half = (spstats.t.ppf(0.975, n - 1) * statistics.stdev(diffs) / math.sqrt(n)) if n > 1 else 0.0
     return {"label_a": label_a, "label_b": label_b, "key": key, "seeds": seeds, "n": n,
             "mean_diff": mean_d, "ci": (mean_d - half, mean_d + half), "wins": wins,
-            "t": t, "p_two": p_two, "p_one": p_one}
+            "t": t, "p_two": p_two, "p_one": p_one, "shapiro": shapiro_wilk(diffs)}
 
 
+# Holm-Bonferroni correction for several p-values (rank and threshold of each)
 def holm_bonferroni(named_pvalues: list[tuple[str, float]], alpha: float = 0.05) -> list[dict]:
-    """Holm-Bonferroni step-down correction for one family of tests. Returns one row
-    per input, in the ORIGINAL order, each with its rank (smallest p first), the
-    adjusted threshold at that rank, and the verdict. Once one test fails its
-    threshold, every test with a larger p also fails, regardless of its own
-    threshold -- that's what makes this a step-down procedure, not independent
-    per-test Bonferroni."""
     n = len(named_pvalues)
     order = sorted(range(n), key=lambda i: named_pvalues[i][1])
     rows = [None] * n
@@ -114,23 +125,20 @@ def holm_bonferroni(named_pvalues: list[tuple[str, float]], alpha: float = 0.05)
     return rows
 
 
+# one-sample t-test of a model's scores against the 0.84 benchmark
 def one_sample_vs_benchmark(label: str, runs, key: str = "weighted_f1") -> dict:
-    """Ch3-F.4: one-sample t-test against the 0.84 benchmark. One-tailed direction
-    tests mean > 0.84 ("outperforms"), per SOP3/Objective 3 -- see the note on
-    hypothesis 2's wording in docs section 10."""
     values = [r[key] for r in runs]
     n = len(values)
     mean_v = statistics.mean(values)
     t, p_two = spstats.ttest_1samp(values, BENCHMARK_F1)
     p_one = p_two / 2 if t > 0 else 1 - p_two / 2
     return {"label": label, "key": key, "n": n, "mean": mean_v,
-            "diff": mean_v - BENCHMARK_F1, "t": t, "p_two": p_two, "p_one": p_one}
+            "diff": mean_v - BENCHMARK_F1, "t": t, "p_two": p_two, "p_one": p_one,
+            "ci": mean_ci95(values), "shapiro": shapiro_wilk(values)}
 
 
+# per-class precision, recall and F1 averaged over the runs, with SD
 def per_class_mean_of_runs(runs) -> list[dict]:
-    """Per-class precision/recall/F1 averaged over runs (the same quantity the
-    t-tests operate on), with sd. Differs slightly from deriving them from the
-    mean confusion matrix."""
     out = []
     for name in CLASS_NAMES:
         row = {"class": name, "support": runs[0]["per_class"][name]["support"]}
@@ -142,8 +150,8 @@ def per_class_mean_of_runs(runs) -> list[dict]:
     return out
 
 
+# prints the per-class report using the mean over the runs
 def print_classification_report(label: str, runs) -> None:
-    """sklearn-style report using the mean of the per-run values."""
     rows = per_class_mean_of_runs(runs)
     stats = overall_stats(runs)
     n_test = runs[0]["n_test"]
@@ -157,10 +165,14 @@ def print_classification_report(label: str, runs) -> None:
           f"{stats['macro_f1'][0]:10.4f}{n_test:9d}")
     print(f"{'weighted avg':14s}{stats['weighted_precision'][0]:11.4f}{stats['weighted_recall'][0]:9.4f}"
           f"{stats['weighted_f1'][0]:10.4f}{n_test:9d}")
+    print(f"\nper-class standard deviation over {len(runs)} runs")
+    print(f"{'':14s}{'precision':>11}{'recall':>9}{'f1-score':>10}")
+    for r in rows:
+        print(f"{r['class']:14s}{r['precision_sd']:11.4f}{r['recall_sd']:9.4f}{r['f1_sd']:10.4f}")
 
 
+# bar chart of F1 per class for each model
 def plot_per_class_f1(all_runs: dict, out_path: str) -> None:
-    """Grouped bar chart: F1 per class, one bar group per model."""
     labels = list(all_runs)
     x = np.arange(len(CLASS_NAMES))
     width = 0.8 / len(labels)
@@ -180,11 +192,8 @@ def plot_per_class_f1(all_runs: dict, out_path: str) -> None:
     fig.tight_layout(); fig.savefig(out_path, dpi=200); plt.close(fig)
 
 
+# bar chart of weighted F1 per model, with the 0.84 benchmark line
 def plot_weighted_f1_vs_benchmark(all_runs: dict, out_path: str) -> None:
-    """Bar chart of overall WEIGHTED F1 per model, with the benchmark as a reference
-    line. Weighted, not macro, since that is what the 0.84 benchmark is and what
-    Table 4.10's one-sample t-test actually compares against -- plotting macro F1
-    bars next to a weighted-F1 line would silently mix the two metrics."""
     labels = list(all_runs)
     means = [statistics.mean(r["weighted_f1"] for r in all_runs[l]) for l in labels]
     sds = [statistics.stdev(r["weighted_f1"] for r in all_runs[l]) for l in labels]
@@ -201,8 +210,8 @@ def plot_weighted_f1_vs_benchmark(all_runs: dict, out_path: str) -> None:
     fig.tight_layout(); fig.savefig(out_path, dpi=200); plt.close(fig)
 
 
+# macro F1 of every run, one line per model
 def plot_runs_line(all_runs: dict, out_path: str) -> None:
-    """Macro F1 per individual run, model by model."""
     fig, ax = plt.subplots(figsize=(9, 4.6))
     for label, runs in all_runs.items():
         pairs = sorted((r["config"]["seed"], r["macro_f1"]) for r in runs)
@@ -215,8 +224,8 @@ def plot_runs_line(all_runs: dict, out_path: str) -> None:
     fig.tight_layout(); fig.savefig(out_path, dpi=200); plt.close(fig)
 
 
+# boxplot of macro F1 across the runs
 def plot_runs_box(all_runs: dict, out_path: str) -> None:
-    """Spread of macro F1 across runs, model by model."""
     labels = list(all_runs)
     data = [[r["macro_f1"] for r in all_runs[l]] for l in labels]
     fig, ax = plt.subplots(figsize=(6.5, 4.6))
@@ -228,24 +237,21 @@ def plot_runs_box(all_runs: dict, out_path: str) -> None:
     fig.tight_layout(); fig.savefig(out_path, dpi=200); plt.close(fig)
 
 
+# saves the macro F1 of every run as a CSV, with mean and SD at the end
 def save_per_run_table(all_runs: dict, out_path: str) -> None:
-    """Per-run macro F1 for every model, for the appendix."""
     labels = list(all_runs)
     by_label = {l: {r["config"]["seed"]: r["macro_f1"] for r in all_runs[l]} for l in labels}
     seeds = sorted(set().union(*(set(v) for v in by_label.values())))
-    lines = ["| Run | Seed | " + " | ".join(labels) + " |",
-             "|---|---|" + "---|" * len(labels)]
-    for i, s in enumerate(seeds, start=1):
-        cells = [f"{by_label[l][s]:.4f}" if s in by_label[l] else "-" for l in labels]
-        lines.append(f"| {i} | {s} | " + " | ".join(cells) + " |")
-    means = [statistics.mean(by_label[l].values()) for l in labels]
-    sds = [statistics.stdev(by_label[l].values()) for l in labels]
-    lines.append("| **Mean** | | " + " | ".join(f"**{m:.4f}**" for m in means) + " |")
-    lines.append("| **SD** | | " + " | ".join(f"**{s:.4f}**" for s in sds) + " |")
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    with open(out_path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["run", "seed"] + labels)
+        for i, s in enumerate(seeds, start=1):
+            writer.writerow([i, s] + [f"{by_label[l][s]:.4f}" if s in by_label[l] else "" for l in labels])
+        writer.writerow(["mean", ""] + [f"{statistics.mean(by_label[l].values()):.4f}" for l in labels])
+        writer.writerow(["sd", ""] + [f"{statistics.stdev(by_label[l].values()):.4f}" for l in labels])
 
 
+# draws one confusion matrix heatmap (counts or row percentages)
 def plot_matrix(cm: np.ndarray, title: str, out_path: str, as_percent: bool) -> None:
     data = cm / cm.sum(axis=1, keepdims=True) * 100 if as_percent else cm
     fig, ax = plt.subplots(figsize=(5.2, 4.6))
@@ -267,6 +273,7 @@ def plot_matrix(cm: np.ndarray, title: str, out_path: str, as_percent: bool) -> 
     plt.close(fig)
 
 
+# draws the confusion matrices of the models next to each other
 def plot_side_by_side(matrices: dict, out_path: str, as_percent: bool) -> None:
     n = len(matrices)
     fig, axes = plt.subplots(1, n, figsize=(4.6 * n, 4.6))
@@ -290,6 +297,7 @@ def plot_side_by_side(matrices: dict, out_path: str, as_percent: bool) -> None:
     plt.close(fig)
 
 
+# loads the runs, prints the results, saves the figures and runs the statistical tests
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--tagger", default=DEFAULT_TAGGER)
@@ -299,14 +307,15 @@ def main():
     p.add_argument("--out", default=None, help="output folder (default: results/.../analysis/)")
     args = p.parse_args()
 
+    # figures and the per-run table are saved in an analysis folder next to the results
     out_dir = args.out or os.path.join(results_dir(args.tagger, CHOSEN_REG, args.split), "analysis")
     os.makedirs(out_dir, exist_ok=True)
 
     split_label = "VALIDATION" if args.split == "val" else "TEST"
-    md = [f"# Results analysis -- {split_label} set, {args.tagger}\n"]
     matrices = {}
     all_runs = {}
 
+    # for each model: load its runs, print the confusion matrix and the metrics, draw the matrices
     for label in args.models:
         runs = load_runs(args.tagger, label, args.split)
         if not runs:
@@ -341,75 +350,50 @@ def main():
         plot_matrix(cm, f"{label} -- mean confusion matrix (row %)",
                    os.path.join(out_dir, f"{label}_confusion_pct.png"), as_percent=True)
 
-        md.append(f"## {label} ({n} runs)\n")
-        md.append("**Mean confusion matrix** (rows = true label, columns = predicted)\n")
-        md.append("| True \\\\ Predicted | " + " | ".join(CLASS_NAMES) + " |")
-        md.append("|---|" + "---|" * len(CLASS_NAMES))
-        for i, name in enumerate(CLASS_NAMES):
-            md.append(f"| {name} | " + " | ".join(f"{v:.1f}" for v in cm[i]) + " |")
-        md.append("\n**Per-class counts, from the mean confusion matrix above**\n")
-        md.append("| Class | TP | FP | FN | TN |")
-        md.append("|---|---|---|---|---|")
-        for r in rows:
-            md.append(f"| {r['class']} | {r['tp']:.1f} | {r['fp']:.1f} | {r['fn']:.1f} | {r['tn']:.1f} |")
-        md.append("\n**Per-class precision / recall / F1** (mean ± sd of the per-run values)\n")
-        md.append("| Class | Precision | Recall | F1 | Support |")
-        md.append("|---|---|---|---|---|")
-        for r in per_class_mean_of_runs(runs):
-            md.append(f"| {r['class']} | {r['precision']:.4f} ± {r['precision_sd']:.4f} "
-                      f"| {r['recall']:.4f} ± {r['recall_sd']:.4f} "
-                      f"| {r['f1']:.4f} ± {r['f1_sd']:.4f} | {r['support']:.0f} |")
-        md.append("\n**Overall metrics** (mean ± sd)\n")
-        md.append("| Metric | Mean | SD |")
-        md.append("|---|---|---|")
-        for k, (mean, sd) in stats.items():
-            md.append(f"| {k} | {mean:.4f} | {sd:.4f} |")
-        md.append("")
-
+    # side-by-side confusion matrices of the two models
     if len(matrices) > 1:
         plot_side_by_side(matrices, os.path.join(out_dir, "confusion_comparison_pct.png"), as_percent=True)
         plot_side_by_side(matrices, os.path.join(out_dir, "confusion_comparison_counts.png"), as_percent=False)
 
+    # comparison figures and the per-run table
     if all_runs:
         plot_per_class_f1(all_runs, os.path.join(out_dir, "f1_per_class.png"))
         plot_weighted_f1_vs_benchmark(all_runs, os.path.join(out_dir, "weighted_f1_overall.png"))
         plot_runs_line(all_runs, os.path.join(out_dir, "macro_f1_per_run.png"))
         plot_runs_box(all_runs, os.path.join(out_dir, "macro_f1_boxplot.png"))
-        save_per_run_table(all_runs, os.path.join(out_dir, "per_run_macro_f1.md"))
+        save_per_run_table(all_runs, os.path.join(out_dir, "per_run_macro_f1.csv"))
 
     # -- statistical comparisons (paired t-tests between every pair of models loaded) --
     # When "baseline" is one of the two, it is always the SECOND argument (the
     # subtrahend), so mean_diff = proposed - baseline and the one-tailed test
-    # matches Ch3-F.3's Ha ("calamanCy-enhanced model outperforms the baseline").
+    # tests Ha: "the calamanCy-enhanced model outperforms the baseline".
     # Pairs not involving baseline have no hypothesis-mandated direction; the
     # one-tailed p shown for those is purely descriptive (label order as given).
+    # paired t-tests between the models
     if len(all_runs) > 1:
         print(f"\n{'=' * 72}\nSTATISTICAL COMPARISONS\n{'=' * 72}")
-        md.append("## Statistical comparisons\n")
         for x, y in itertools.combinations(all_runs.items(), 2):
             (la, ra), (lb, rb) = (y, x) if x[0] == "baseline" else (x, y)
             primary = {"baseline", "proposed-projection"} == {la, lb}
 
+            # the main comparison (calamanCy vs baseline): four metrics, one-tailed, with Holm correction
             if primary:
-                # Ch3-A Hypothesis 1: all four metrics, one-tailed, Holm-Bonferroni corrected
-                # across the family since four tests are run under one hypothesis.
+                # All four metrics, one-tailed, Holm-Bonferroni corrected across the family
+                # since four tests are run under one hypothesis.
                 tests = [paired_comparison(la, ra, lb, rb, key) for key, _ in HYPOTHESIS1_KEYS]
                 hb = holm_bonferroni([(disp, t["p_one"]) for (key, disp), t in zip(HYPOTHESIS1_KEYS, tests)])
 
                 print(f"\nHypothesis 1 -- paired t-test ({la} - {lb}), {split_label}, "
                       f"one-tailed, Holm-Bonferroni corrected across 4 metrics:")
-                md.append(f"**Hypothesis 1: {la} vs {lb}** (Ch3-F.3, Ha: calamanCy model "
-                          f"outperforms baseline; Holm-Bonferroni corrected across 4 metrics)\n")
-                md.append("| Metric | Mean diff | Wins | t | one-tailed p | Holm rank | threshold | Verdict |")
-                md.append("|---|---|---|---|---|---|---|---|")
                 for (key, disp), t, hbr in zip(HYPOTHESIS1_KEYS, tests, hb):
                     verdict = "Reject H0" if hbr["reject"] else "Fail to reject H0"
+                    ci_text = f"[{t['ci'][0]:+.4f}, {t['ci'][1]:+.4f}]"
+                    sw, sp = t["shapiro"]
                     print(f"  {disp:<16} mean diff {t['mean_diff']:+.4f} | wins {t['wins']}/{t['n']} "
                           f"| t={t['t']:.3f} | one-tailed p={t['p_one']:.4f} | rank {hbr['rank']} "
                           f"| threshold {hbr['threshold']:.4f} | {verdict}")
-                    md.append(f"| {disp} | {t['mean_diff']:+.4f} | {t['wins']}/{t['n']} | {t['t']:.3f} "
-                              f"| {t['p_one']:.4f} | {hbr['rank']} | {hbr['threshold']:.4f} | {verdict} |")
-                md.append("")
+                    print(f"  {'':<16} 95% CI of diff {ci_text} | Shapiro-Wilk of the "
+                          f"{t['n']} differences: W={sw:.4f}, p={sp:.4f}")
                 continue
 
             tag = "secondary -- no hypothesis-mandated direction"
@@ -424,44 +408,24 @@ def main():
             print(f"  (secondary) weighted F1 mean diff = {cw['mean_diff']:+.4f}, "
                   f"two-sided p={cw['p_two']:.4f}")
 
-            md.append(f"**{la} vs {lb}** ({tag}, n = {c['n']} matched seeds)\n")
-            md.append("| Metric | Mean diff | 95% CI | Wins | t | two-sided p | one-tailed p |")
-            md.append("|---|---|---|---|---|---|---|")
-            md.append(f"| macro F1 | {c['mean_diff']:+.4f} | [{c['ci'][0]:+.4f}, {c['ci'][1]:+.4f}] "
-                      f"| {c['wins']}/{c['n']} | {c['t']:.3f} | {c['p_two']:.4f} | {c['p_one']:.4f} |")
-            md.append(f"| weighted F1 | {cw['mean_diff']:+.4f} | [{cw['ci'][0]:+.4f}, {cw['ci'][1]:+.4f}] "
-                      f"| {cw['wins']}/{cw['n']} | {cw['t']:.3f} | {cw['p_two']:.4f} | {cw['p_one']:.4f} |")
-            md.append("")
-
     # -- one-sample t-test vs the Cosme & De Leon (2024) benchmark (test set only) --
+    # one-sample t-test against the 0.84 benchmark (test split only)
     if args.split == "test":
-        print(f"\nOne-sample t-test vs Cosme & De Leon (2024) benchmark, weighted F1 = {BENCHMARK_F1} (Ch3-F.4):")
-        print("  one-tailed direction tested: mean > 0.84 (SOP3/Objective 3 'outperforms';")
-        print("  hypothesis 2's own wording says 'comparable to', which a one-sample t-test")
-        print("  cannot test directly -- see docs section 10.)")
-        md.append(f"## One-sample t-test vs benchmark (weighted F1 = {BENCHMARK_F1})\n")
-        md.append("One-tailed direction tested: mean > 0.84, per SOP3/Objective 3 (\"outperforms\"). "
-                  "Hypothesis 2 as worded (\"comparable to\") is not a one-sample-t-test claim; "
-                  "see docs section 10.\n")
-        md.append("| Model | n | Mean weighted F1 | Diff vs benchmark | t | two-sided p | one-tailed p (>0.84) |")
-        md.append("|---|---|---|---|---|---|---|")
+        print(f"\nOne-sample t-test vs Cosme & De Leon (2024) benchmark, weighted F1 = {BENCHMARK_F1}:")
+        print("  one-tailed direction tested: mean > 0.84 (does the model outperform the benchmark?)")
         for label, runs in all_runs.items():
             o = one_sample_vs_benchmark(label, runs)
+            ci_text = f"[{o['ci'][0]:.4f}, {o['ci'][1]:.4f}]"
+            sw, sp = o["shapiro"]
             print(f"  {label:<28} n={o['n']:>2}  mean={o['mean']:.4f}  "
                   f"diff={o['diff']:+.4f}  t={o['t']:.3f}  two-sided p={o['p_two']:.4g}  "
                   f"one-tailed p={o['p_one']:.4g}")
-            md.append(f"| {label} | {o['n']} | {o['mean']:.4f} | {o['diff']:+.4f} "
-                      f"| {o['t']:.3f} | {o['p_two']:.4g} | {o['p_one']:.4g} |")
-        md.append("")
+            print(f"  {'':<28} 95% CI of mean weighted F1 {ci_text} | Shapiro-Wilk of the "
+                  f"{o['n']} scores: W={sw:.4f}, p={sp:.4f}")
     else:
         print("\n(Benchmark test skipped on validation -- it is a test-set number.)")
 
-    md_path = os.path.join(out_dir, "summary.md")
-    with open(md_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(md))
-
-    print(f"\nSaved tables to {md_path}")
-    print(f"Saved confusion matrix images to {out_dir}/")
+    print(f"\nSaved figures and the per-run table to {out_dir}/")
 
 
 if __name__ == "__main__":
