@@ -1,19 +1,14 @@
-"""PyTorch Dataset + collate_fn: token ids (+ optional per-token feature
-matrices) -> sentiment labels. features=None for the baseline."""
+# Turns token ids (and the optional tag features) into PyTorch batches.
 import numpy as np
 import torch
 from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import Dataset
 
 
+# holds the token ids, labels and optional tag features of one split (no features = baseline)
 class ReviewDataset(Dataset):
-    """
-    encoded_sequences: list[list[int]] -- vocab token indices per review.
-    labels: list[int] -- 0/1/2 sentiment class per review.
-    features: optional list of (seq_len_i, F) float arrays, aligned token-wise
-        with encoded_sequences. None for the baseline.
-    """
 
+    # checks that the features line up with the tokens
     def __init__(self, encoded_sequences, labels, features=None):
         assert len(encoded_sequences) == len(labels)
         if features is not None:
@@ -24,14 +19,16 @@ class ReviewDataset(Dataset):
         self.labels = labels
         self.features = features
 
+    # number of reviews
     def __len__(self) -> int:
         return len(self.sequences)
 
+    # width of the tag features (0 for the baseline)
     @property
     def feature_dim(self) -> int:
-        """Width of the per-token feature vector (0 when there are none)."""
         return 0 if self.features is None else int(self.features[0].shape[1])
 
+    # returns one review as tensors
     def __getitem__(self, idx: int):
         seq = torch.tensor(self.sequences[idx], dtype=torch.long)
         label = torch.tensor(self.labels[idx], dtype=torch.long)
@@ -41,12 +38,12 @@ class ReviewDataset(Dataset):
         return seq, feat, label
 
 
+# pads the reviews of a batch to the same length
 def collate_fn(batch):
-    """Pads a batch to its own max length. Returns (ids, lengths, features_or_None,
-    labels), ready for pack_padded_sequence. Padding is zero and excluded from
-    the LSTM via `lengths`."""
     sequences, features, labels = zip(*batch)
+    # real length of each review, so the padding can be ignored later
     lengths = torch.tensor([len(s) for s in sequences], dtype=torch.long)
+    # pad with zeros up to the longest review of the batch
     padded_ids = pad_sequence(sequences, batch_first=True, padding_value=0)
     labels = torch.stack(labels)
 

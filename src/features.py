@@ -1,5 +1,4 @@
-"""Builds one-hot POS + dependency features (and optional multi-hot morphology)
-for the proposed model. Tagsets are built from train+val+test combined."""
+# Turns POS and dependency tags into one-hot vectors (the extra input of the calamanCy model).
 import json
 
 import numpy as np
@@ -7,9 +6,8 @@ import numpy as np
 UNK_TAG = "<UNK_TAG>"
 
 
+# gives each tag an index (index 0 is for unknown tags)
 def build_tagset(tag_lists) -> dict[str, int]:
-    """{tag: index} from per-review tag lists; UNK_TAG=0, rest sorted for
-    reproducible ordering."""
     unique = set()
     for tags in tag_lists:
         unique.update(tags)
@@ -17,8 +15,9 @@ def build_tagset(tag_lists) -> dict[str, int]:
     return {tag: i for i, tag in enumerate(ordered)}
 
 
+# one-hot encodes a sequence of tags
 def encode_tags(tags: list[str], tagset: dict[str, int]) -> np.ndarray:
-    """One-hot encodes a review's tag sequence -> (seq_len, len(tagset)) float32."""
+    # one row per token, one column per tag
     out = np.zeros((len(tags), len(tagset)), dtype=np.float32)
     unk = tagset[UNK_TAG]
     for i, tag in enumerate(tags):
@@ -26,19 +25,18 @@ def encode_tags(tags: list[str], tagset: dict[str, int]) -> np.ndarray:
     return out
 
 
+# POS one-hot and dependency one-hot side by side for each token
 def encode_token_features(
     pos_tags: list[str], dep_tags: list[str], pos_set: dict[str, int], dep_set: dict[str, int]
 ) -> np.ndarray:
-    """POS one-hot + dep one-hot per token -> (seq_len, P+D). FastText gets
-    concatenated onto this later, inside the model's forward()."""
     assert len(pos_tags) == len(dep_tags), "POS/dep tag sequences must align"
     return np.concatenate(
         [encode_tags(pos_tags, pos_set), encode_tags(dep_tags, dep_set)], axis=1
     )
 
 
+# list of all morphology attribute=value pairs seen (unused option)
 def build_morph_set(morph_lists) -> dict[str, int]:
-    """{attribute=value: index} over every morphological pair seen, sorted."""
     pairs = set()
     for morphs in morph_lists:
         for m in morphs:
@@ -46,8 +44,8 @@ def build_morph_set(morph_lists) -> dict[str, int]:
     return {kv: i for i, kv in enumerate(sorted(pairs))}
 
 
+# multi-hot encodes the morphology of each token (unused option)
 def encode_morph(morphs: list[str], morph_set: dict[str, int]) -> np.ndarray:
-    """Multi-hot morphology per token -> (seq_len, len(morph_set)); all-zero row if none."""
     out = np.zeros((len(morphs), len(morph_set)), dtype=np.float32)
     for i, m in enumerate(morphs):
         for kv in m.split("|"):
@@ -56,11 +54,13 @@ def encode_morph(morphs: list[str], morph_set: dict[str, int]) -> np.ndarray:
     return out
 
 
+# saves the POS and dependency tag lists
 def save_tagsets(pos_set: dict, dep_set: dict, path: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"pos": pos_set, "dep": dep_set}, f, ensure_ascii=False, indent=2)
 
 
+# loads the POS and dependency tag lists
 def load_tagsets(path: str) -> tuple[dict, dict]:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)

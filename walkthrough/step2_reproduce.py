@@ -1,10 +1,5 @@
-"""
-WALKTHROUGH STEP 2: Prove the stored results come from the code.
-
-Retrains seed 1000 of both models in memory and compares with the stored
-results/final/.../seed_1000/metrics.json. Writes nothing.
-Run from the project root:  python walkthrough/step2_reproduce.py
-"""
+# Step 2: retrains seed 1000 of both models in memory and compares them with the stored final results.
+# Writes nothing.
 import json
 import os
 import sys

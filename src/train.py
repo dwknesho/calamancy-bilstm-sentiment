@@ -1,4 +1,4 @@
-"""Training loop with early stopping, per Ch3-C.4.2 hyperparameters."""
+# Training loop with early stopping.
 import copy
 import random
 import time
@@ -14,6 +14,7 @@ from dataset import collate_fn
 GRAD_CLIP_NORM = 5.0  # applied to both models
 
 
+# fixes the random seeds so a run can be repeated
 def set_seed(seed: int = 42) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -21,8 +22,9 @@ def set_seed(seed: int = 42) -> None:
     torch.cuda.manual_seed_all(seed)
 
 
+# one pass over the data (trains if an optimizer is given, otherwise only evaluates)
 def _run_epoch(model, loader, criterion, optimizer=None, device="cpu"):
-    """One pass over `loader`. Trains if an optimizer is given, else evaluates."""
+    # with an optimizer this pass trains the model, without one it only evaluates
     is_train = optimizer is not None
     model.train() if is_train else model.eval()
 
@@ -40,10 +42,12 @@ def _run_epoch(model, loader, criterion, optimizer=None, device="cpu"):
             if is_train:
                 optimizer.zero_grad()
 
+            # forward pass: class scores and the loss
             logits = model(token_ids, lengths, extra_features=feats)
             loss = criterion(logits, labels)
 
             if is_train:
+                # backward pass, clip very large gradients, update the weights
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP_NORM)
                 optimizer.step()
@@ -57,10 +61,12 @@ def _run_epoch(model, loader, criterion, optimizer=None, device="cpu"):
 
     preds = torch.cat(all_preds).numpy()
     labels = torch.cat(all_labels).numpy()
+    # loss, accuracy and macro F1 of the whole pass
     macro_f1 = f1_score(labels, preds, average="macro", zero_division=0)
     return total_loss / total_n, total_correct / total_n, macro_f1
 
 
+# trains with early stopping and returns the best weights and the history
 def train_model(
     model,
     train_dataset,
@@ -75,15 +81,14 @@ def train_model(
     monitor: str = "val_loss",
     verbose: bool = True,
 ):
-    """Adam/AdamW + CrossEntropyLoss, early stopping on `monitor` (val_loss or
-    val_f1). Returns (best_model_state, history). With val_dataset=None it trains
-    for exactly max_epochs and returns the final weights (no early stopping)."""
     if monitor not in ("val_loss", "val_f1"):
         raise ValueError("monitor must be 'val_loss' or 'val_f1'")
 
+    # the same seed gives the same training run
     set_seed(seed)
     model.to(device)
 
+    # training batches are shuffled, validation batches are not
     train_loader = DataLoader(
         train_dataset, batch_size=batch_size, shuffle=True, collate_fn=collate_fn
     )
@@ -98,11 +103,13 @@ def train_model(
         optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     criterion = nn.CrossEntropyLoss()
 
+    # early stopping bookkeeping: best score so far and epochs since it last improved
     best_score = float("inf") if monitor == "val_loss" else -float("inf")
     best_state, best_epoch = None, 0
     epochs_without_improvement = 0
     history = []
 
+    # one epoch = one pass over the training data, then one over the validation data
     for epoch in range(1, max_epochs + 1):
         t0 = time.time()
         train_loss, train_acc, train_f1 = _run_epoch(model, train_loader, criterion, optimizer, device)
@@ -131,6 +138,7 @@ def train_model(
                 f"| val_loss {val_loss:.4f} acc {val_acc:.4f} f1 {val_f1:.4f} | {epoch_time:.1f}s"
             )
 
+        # keep the weights of the best epoch, stop after `patience` epochs without improvement
         score = val_loss if monitor == "val_loss" else val_f1
         improved = score < best_score if monitor == "val_loss" else score > best_score
 
@@ -155,8 +163,8 @@ def train_model(
     return best_state, history
 
 
+# times two epochs to estimate the training time
 def time_pilot(model, train_dataset, val_dataset, batch_size: int = 32, device: str = "cpu"):
-    """Runs 2 real epochs purely to measure wall-clock time per epoch."""
     print("Running 2-epoch timing pilot...")
     _, history = train_model(
         model, train_dataset, val_dataset, batch_size=batch_size,

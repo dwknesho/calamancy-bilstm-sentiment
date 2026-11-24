@@ -1,4 +1,4 @@
-"""Hides library warning spam and makes stdout print live instead of all at once."""
+# Hides library warnings and makes the terminal print output as it happens.
 import logging
 import os
 import sys

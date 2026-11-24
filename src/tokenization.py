@@ -1,5 +1,4 @@
-"""Shared calamanCy tokenizer for both models: one pass produces tokens +
-POS + dependency + morph + lemma together."""
+# calamanCy tokenizer and tagger, shared by both models. Only the calamanCy model uses the tags.
 import sys
 
 import calamancy
@@ -8,21 +7,20 @@ DEFAULT_TAGGER = "tl_calamancy_md-0.2.0"
 _NLPS = {}
 
 
+# loads the calamanCy pipeline once and reuses it
 def _get_nlp(tagger: str = DEFAULT_TAGGER):
-    """Loads a calamanCy pipeline once per name and reuses it."""
     if tagger not in _NLPS:
         _NLPS[tagger] = calamancy.load(tagger)
     return _NLPS[tagger]
 
 
+# splits a cleaned review into tokens
 def tokenize(text: str, tagger: str = DEFAULT_TAGGER) -> list[str]:
-    """Tokenizes a single (already-cleaned) review string into token strings."""
     return [tok.text for tok in _get_nlp(tagger)(text)]
 
 
+# tokens, POS, dependency, morphology and lemma for a list of reviews
 def tag_series(texts, tagger: str = DEFAULT_TAGGER, progress_every: int = 500) -> dict:
-    """Tags all texts, returns {"tokens","pos","dep","morph","lemma"} per review.
-    Prints progress since tagging thousands of reviews takes a few minutes."""
     nlp = _get_nlp(tagger)
     texts = list(texts)
     out = {"tokens": [], "pos": [], "dep": [], "morph": [], "lemma": []}

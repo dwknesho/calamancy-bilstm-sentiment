@@ -1,5 +1,4 @@
-"""Loads the processed splits and attaches calamanCy tags, cached to disk per
-tagger and validated against a hash of the source text."""
+# Loads the train/val/test csv files and attaches the calamanCy tokens and tags (cached on disk).
 import hashlib
 import os
 import pickle
@@ -16,10 +15,12 @@ ANNOTATIONS = ("tokens", "pos", "dep", "morph", "lemma")
 MAX_LEN = 128  # longest FiReCS review is 57 tokens, so this never truncates
 
 
+# file name of the cached tags
 def cache_path(data_dir: str, split: str, tagger: str) -> str:
     return os.path.join(data_dir, f"{split}_tagged__{tagger}.pkl")
 
 
+# fingerprint of the texts, used to notice an outdated cache
 def _text_hash(texts, tagger: str) -> str:
     h = hashlib.sha256()
     h.update(f"{CACHE_VERSION}|{tagger}".encode("utf-8"))
@@ -29,14 +30,17 @@ def _text_hash(texts, tagger: str) -> str:
     return h.hexdigest()
 
 
+# loads one split with its tags (from the cache, or by running calamanCy)
 def load_split(data_dir: str, split: str, tagger: str = DEFAULT_TAGGER) -> pd.DataFrame:
-    """Loads split.csv + tags (from cache, or re-tags if missing/stale)."""
+    # read the csv of this split
     df = pd.read_csv(os.path.join(data_dir, f"{split}.csv"))
     df["label"] = df["label"].astype(int)
     texts = df["clean_review"].astype(str).tolist()
+    # fingerprint of the texts, to check that the cached tags still match them
     digest = _text_hash(texts, tagger)
     path = cache_path(data_dir, split, tagger)
 
+    # use the cached tags if they match the current texts
     if os.path.exists(path):
         with open(path, "rb") as f:
             cached = pickle.load(f)
@@ -47,6 +51,7 @@ def load_split(data_dir: str, split: str, tagger: str = DEFAULT_TAGGER) -> pd.Da
         print(f"  cache for {split} [{tagger}] is stale -- re-tagging")
 
     print(f"  tagging {split} with {tagger} ({len(df)} reviews)...")
+    # no valid cache: run calamanCy on every review and save the result
     tagged = tag_series(texts, tagger=tagger)
     with open(path, "wb") as f:
         pickle.dump({"hash": digest, **tagged}, f)
@@ -55,18 +60,18 @@ def load_split(data_dir: str, split: str, tagger: str = DEFAULT_TAGGER) -> pd.Da
     return df
 
 
+# loads train, val and test
 def load_all_splits(data_dir: str, tagger: str = DEFAULT_TAGGER) -> dict:
     return {s: load_split(data_dir, s, tagger) for s in ("train", "val", "test")}
 
 
+# cuts a sequence at the maximum length
 def truncate(seq, max_len: int = MAX_LEN):
-    """Truncates any per-token sequence (ids, tags, or feature rows)."""
     return seq[:max_len] if len(seq) > max_len else seq
 
 
+# one-hot POS and dependency features for every token of every review
 def build_feature_arrays(df, pos_set, dep_set, max_len: int = MAX_LEN, morph_set=None):
-    """Per-review (seq_len, P+D) one-hot arrays for the proposed model, plus
-    M multi-hot morphology columns when morph_set is given."""
     from features import encode_morph, encode_token_features
 
     morphs = df["morph"] if morph_set is not None else [None] * len(df)
