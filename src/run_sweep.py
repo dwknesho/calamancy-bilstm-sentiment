@@ -1,10 +1,4 @@
-"""
-Main script: trains the baseline and proposed models over several random seeds
-and compares them -- per-seed differences, seeds won, and a paired t-test. On the
-validation split it applies the pre-set pass/fail bar; on the test split it also
-runs a one-sample t-test against the 0.84 benchmark. The baseline can be reused
-from stored results instead of retrained. Per-run metrics and a summary JSON are saved.
-"""
+# Main script: trains both models over many seeds, evaluates them and compares them.
 import quiet  # noqa: F401  (must be imported before torch/calamancy)
 import argparse
 import json
@@ -13,13 +7,15 @@ import os
 import statistics
 import time
 
+import pandas as pd
 from scipy import stats
 
 from dataset import ReviewDataset
-from evaluate import evaluate_model
+from evaluate import CLASS_NAMES, evaluate_model
 from model import FUSIONS, BiLSTMClassifier
-from run_experiment import (FEATURE_SETS, add_reg_args, build_datasets, final_settings_error,
-                            metrics_filename, model_label, reg_from_args, reg_label, results_dir)
+from run_experiment import (DATA_DIR, FEATURE_SETS, FINAL_DIR, RESULTS_DIR, add_reg_args,
+                            build_datasets, final_settings_error, metrics_filename, model_label,
+                            reg_from_args, reg_label, results_dir)
 from tokenization import DEFAULT_TAGGER
 from train import set_seed, train_model
 
@@ -32,27 +28,64 @@ BAR_WIN_FRACTION = 0.8  # pre-registered: beat baseline mean AND win >= 80% of s
 METRICS = ("macro_f1", "accuracy", "weighted_f1")
 
 
+# baseline view of the data: same words, no tags
 def strip_features(ds: ReviewDataset) -> ReviewDataset:
-    """Baseline view of the same data: identical sequences, no features."""
     return ReviewDataset(ds.sequences, ds.labels, None)
 
 
+# saves one row per review with the true label, predicted label and probabilities
+def save_predictions(out_dir: str, df: pd.DataFrame, pred: dict) -> None:
+    y_true, y_pred, probs = pred["y_true"], pred["y_pred"], pred["probs"]
+    assert len(df) == len(y_true), "predictions and csv rows do not line up"
+    assert (df["label"].astype(int).to_numpy() == y_true).all(), "csv labels differ from dataset labels"
+    out = pd.DataFrame({
+        "test_row_index": df.index,
+        "review": df["review"],
+        "clean_review": df["clean_review"],
+        "true_label": [CLASS_NAMES[i] for i in y_true],
+        "pred_label": [CLASS_NAMES[i] for i in y_pred],
+        "p_negative": probs[:, 0],
+        "p_neutral": probs[:, 1],
+        "p_positive": probs[:, 2],
+    })
+    out.to_csv(os.path.join(out_dir, "predictions.csv"), index=False, encoding="utf-8")
+
+
+# refuses to write into the stored results folders
+def predictions_root_error(path: str) -> str | None:
+    target = os.path.normcase(os.path.realpath(path))
+    for protected in (FINAL_DIR, RESULTS_DIR):
+        prot = os.path.normcase(os.path.realpath(protected))
+        if target == prot or target.startswith(prot + os.sep):
+            return (f"!!! --predictions-out {path} is inside {protected}, which holds stored results "
+                    f"and is never overwritten. Choose a different folder.")
+    return None
+
+
+# trains one model on one seed, evaluates it and saves the results
 def run_one(model_name, fusion, datasets, embedding_matrix, feature_dim, seed, monitor, tagger,
-            split, verbose, reg, features="pos_dep"):
+            split, verbose, reg, features="pos_dep", out_root=None, split_df=None):
     train_ds, val_ds, test_ds = datasets
+    # fix the seed so this run can be repeated
     set_seed(seed)
     model = BiLSTMClassifier(
         embedding_matrix, hidden_size=128, dropout=reg["dropout"],
         freeze_embeddings=True, extra_feature_dim=feature_dim, fusion=fusion,
         input_dropout=reg["input_dropout"],
     )
+    # train with early stopping, then go back to the best epoch
     best_state, history = train_model(
         model, train_ds, val_ds, seed=seed, monitor=monitor, verbose=verbose,
         lr=reg["lr"], weight_decay=reg["weight_decay"],
     )
     model.load_state_dict(best_state)
 
-    metrics = evaluate_model(model, val_ds if split == "val" else test_ds)
+    # evaluate; also keep the per-review predictions when they are asked for
+    if split_df is not None:
+        metrics, pred = evaluate_model(model, val_ds if split == "val" else test_ds,
+                                       return_predictions=True)
+    else:
+        metrics = evaluate_model(model, val_ds if split == "val" else test_ds)
     metrics["config"] = {
         "model": model_name, "fusion": model.fusion, "seed": seed, "monitor": monitor,
         "split": split, "feature_dim": feature_dim, "epochs_run": len(history), "tagger": tagger,
@@ -60,16 +93,19 @@ def run_one(model_name, fusion, datasets, embedding_matrix, feature_dim, seed, m
     }
     metrics["history"] = history
 
-    out_dir = os.path.join(results_dir(tagger, reg, split), model_label(model_name, fusion, features),
-                           f"seed_{seed}")
+    # save the metrics (and the predictions) in the folder of this run
+    out_dir = os.path.join(out_root or results_dir(tagger, reg, split),
+                           model_label(model_name, fusion, features), f"seed_{seed}")
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, metrics_filename(split)), "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
+    if split_df is not None:
+        save_predictions(out_dir, split_df, pred)
     return metrics
 
 
+# reads the saved metrics of earlier runs
 def load_stored(tagger, label, seeds, split, reg=None):
-    """Reads previously saved per-seed metrics. Returns (values, missing_seeds)."""
     vals = {k: [] for k in METRICS}
     missing = []
     for s in seeds:
@@ -84,12 +120,14 @@ def load_stored(tagger, label, seeds, split, reg=None):
     return vals, missing
 
 
+# prints mean, SD, min and max
 def summarize(name, values):
     mean = statistics.mean(values)
     sd = statistics.stdev(values) if len(values) > 1 else 0.0
     print(f"  {name:<12} mean={mean:.4f}  sd={sd:.4f}  min={min(values):.4f}  max={max(values):.4f}")
 
 
+# runs all seeds for the chosen models and compares them
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--seeds", type=int, nargs="+", default=None)
@@ -108,11 +146,28 @@ def main():
                    help="calamanCy features for the proposed model")
     p.add_argument("--tagger", default=DEFAULT_TAGGER)
     p.add_argument("--no-epoch-log", action="store_true", help="hide per-epoch progress lines")
+    p.add_argument("--save-predictions", action="store_true",
+                   help="also save predictions.csv (per-review labels + softmax probabilities) in "
+                        "each seed folder. Training is unchanged. Requires --predictions-out.")
+    p.add_argument("--predictions-out", default=None, metavar="DIR",
+                   help="results root to write into instead of results/final (e.g. "
+                        "results/final_predictions/<tagger>). Refused if it is inside "
+                        "results/final or results/development.")
     add_reg_args(p)
     args = p.parse_args()
     reg = reg_from_args(args)
     config = reg_label(reg)
 
+    # predictions may only be saved in a separate folder, never in the stored results
+    if args.save_predictions != bool(args.predictions_out):
+        print("!!! --save-predictions and --predictions-out must be given together (predictions are "
+              "only saved into a separate folder, never into results/final or results/development).")
+        return
+    if args.predictions_out and predictions_root_error(args.predictions_out):
+        print(predictions_root_error(args.predictions_out))
+        return
+
+    # test-set runs only with the chosen settings and fresh seeds
     if args.split == "test" and final_settings_error(reg):
         print(final_settings_error(reg))
         return
@@ -134,7 +189,8 @@ def main():
     split_label = "VALIDATION" if args.split == "val" else "TEST"
     split_tag = "val" if args.split == "val" else "test"
     prop_label = model_label("proposed", args.fusion, args.features)
-    out = results_dir(args.tagger, reg, args.split)
+    out = args.predictions_out or results_dir(args.tagger, reg, args.split)
+    split_df = pd.read_csv(os.path.join(DATA_DIR, f"{args.split}.csv")) if args.save_predictions else None
     print(f"=== Sweep on {split_label} set | tagger {args.tagger} | fusion {args.fusion} "
           f"| features {args.features} "
           f"| models {args.models} | {len(seeds)} seeds: {seeds} ===")
@@ -155,6 +211,7 @@ def main():
             return
         print("Pairing against stored baseline results (baseline is deterministic).")
 
+    # load the data once; the baseline gets the same data without the tag features
     prop_train, prop_val, prop_test, embedding_matrix, feature_dim = build_datasets(
         True, args.tagger, args.features)
     data = {
@@ -166,6 +223,7 @@ def main():
     results = {lbl: {k: [] for k in METRICS} for lbl in labels}
     total = len(seeds) * len(args.models)
     k = 0
+    # train and evaluate every chosen model for every seed
     for seed in seeds:
         for m, lbl in zip(args.models, labels):
             k += 1
@@ -173,6 +231,7 @@ def main():
             print(f"\n--- run {k}/{total}: {lbl} | seed {seed} ---")
             t0 = time.time()
             saved = os.path.join(out, lbl, f"seed_{seed}", metrics_filename(args.split))
+            # with --resume, runs that are already saved are loaded instead of retrained
             if args.resume and os.path.exists(saved):
                 with open(saved, encoding="utf-8") as f:
                     met = json.load(f)
@@ -182,12 +241,14 @@ def main():
                 continue
             met = run_one(m, args.fusion, data[m], embedding_matrix, fd, seed, args.monitor,
                           args.tagger, args.split, verbose=not args.no_epoch_log, reg=reg,
-                          features=args.features)
+                          features=args.features,
+                          out_root=args.predictions_out, split_df=split_df)
             for key in METRICS:
                 results[lbl][key].append(met[key])
             print(f">>> {split_label} macro_f1={met['macro_f1']:.4f}  acc={met['accuracy']:.4f}"
                   f"  ({time.time() - t0:.0f}s)")
 
+    # summary of the results, then the paired comparison and the t-tests
     base_key = "baseline"
     if stored_baseline is not None:
         base_key = "baseline (stored)"
@@ -203,13 +264,14 @@ def main():
         for key, v in vals.items():
             summarize(key, v)
 
+    # paired comparison of the calamanCy model with the baseline, matched by seed
     if base_key in results and prop_label in results:
         b = results[base_key]["macro_f1"]
         p_ = results[prop_label]["macro_f1"]
         diffs = [x - y for x, y in zip(p_, b)]
         wins = sum(1 for d in diffs if d > 0)
         print(f"\nPaired comparison ({prop_label} - baseline), {split_label} macro F1"
-              f"{' [PRIMARY, Ch3-F.3]' if args.split == 'test' else ''}:")
+              f"{' [PRIMARY]' if args.split == 'test' else ''}:")
         print("  per seed: " + "  ".join(f"{s}:{d:+.4f}" for s, d in zip(seeds, diffs)))
         print(f"  mean difference: {statistics.mean(diffs):+.4f}")
         print(f"  {prop_label} wins {wins}/{len(diffs)} seeds")
@@ -239,7 +301,7 @@ def main():
             print(f"  wins {wins}/{len(diffs)} -> {'yes' if wins_ok else 'no'}")
             print(f"  RESULT: {verdict}")
             print("\n(The 0.84 benchmark test is skipped on validation -- it is a test-set number.)")
-    # Morphology arm: also compare against the stored POS + dependency proposed model.
+    # morphology option: also compare against the stored POS + dependency model
     if args.features != "pos_dep" and prop_label in results and len(seeds) > 1:
         ref_label = model_label("proposed", args.fusion)
         ref, missing = load_stored(args.tagger, ref_label, seeds, args.split, reg)
@@ -255,8 +317,9 @@ def main():
             print(f"  mean difference: {statistics.mean(d):+.4f} | {prop_label} wins {sum(x > 0 for x in d)}/{len(d)}")
             print(f"  paired t-test: t={t:.3f}, two-sided p={pv:.4f}, one-tailed p={one:.4f}")
 
+    # test split only: compare each model's weighted F1 with the 0.84 benchmark
     if args.split == "test" and len(seeds) > 1:
-        print(f"\nOne-sample t-test vs Cosme & De Leon (2024) benchmark, weighted F1 = {BENCHMARK_F1} (Ch3-F.4):")
+        print(f"\nOne-sample t-test vs Cosme & De Leon (2024) benchmark, weighted F1 = {BENCHMARK_F1}:")
         for lbl, vals in results.items():
             w = vals["weighted_f1"]
             t1, pv1 = stats.ttest_1samp(w, BENCHMARK_F1)
