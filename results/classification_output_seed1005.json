@@ -1,0 +1,78 @@
+{
+  "seed": 1005,
+  "tagger": "tl_calamancy_md-0.2.0",
+  "fusion": "projection",
+  "baseline_test_macro_f1": 0.8005293877822477,
+  "proposed_test_macro_f1": 0.8072053826108646,
+  "reviews": [
+    {
+      "review": "no uy anu to basura haha umiinit sya pero parang umiinit lang parang laruan lang haha waste of money haha",
+      "true_label": "Negative",
+      "row": 1704,
+      "baseline": {
+        "probs": {
+          "Negative": 0.929624617099762,
+          "Neutral": 0.05467608571052551,
+          "Positive": 0.015699313953518867
+        },
+        "predicted": "Negative",
+        "correct": true
+      },
+      "proposed": {
+        "probs": {
+          "Negative": 0.9687983393669128,
+          "Neutral": 0.02779056504368782,
+          "Positive": 0.003411142388358712
+        },
+        "predicted": "Negative",
+        "correct": true
+      }
+    },
+    {
+      "review": "slightly good manipis lang pati padding niya sana magustuhan ng anak ko thank you seller at sa mag asawang nagdeliver sakin",
+      "true_label": "Neutral",
+      "row": 1611,
+      "baseline": {
+        "probs": {
+          "Negative": 0.008924271911382675,
+          "Neutral": 0.28383445739746094,
+          "Positive": 0.7072412967681885
+        },
+        "predicted": "Positive",
+        "correct": false
+      },
+      "proposed": {
+        "probs": {
+          "Negative": 0.003412410384044051,
+          "Neutral": 0.09399254620075226,
+          "Positive": 0.902595043182373
+        },
+        "predicted": "Positive",
+        "correct": false
+      }
+    },
+    {
+      "review": "very satisfy kahit medyo nagtagal ang delivery ok naman walang damage maayos ang pagka pack salamat seller sa rider at shopee",
+      "true_label": "Positive",
+      "row": 971,
+      "baseline": {
+        "probs": {
+          "Negative": 0.006968505214899778,
+          "Neutral": 0.32623711228370667,
+          "Positive": 0.6667943596839905
+        },
+        "predicted": "Positive",
+        "correct": true
+      },
+      "proposed": {
+        "probs": {
+          "Negative": 0.0018460557330399752,
+          "Neutral": 0.4321669340133667,
+          "Positive": 0.5659869313240051
+        },
+        "predicted": "Positive",
+        "correct": true
+      }
+    }
+  ]
+}
