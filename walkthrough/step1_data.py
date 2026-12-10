@@ -1,8 +1,5 @@
-"""
-WALKTHROUGH STEP 1: The data.
-
-This only READS the dataset files and prints them. It changes nothing.
-"""
+# Step 1: shows the size of each split, one example review per label and what the cleaning changed.
+# Only reads files.
 import pandas as pd
 
 LABELS = {0: "Negative", 1: "Neutral", 2: "Positive"}

@@ -6,4 +6,53 @@ __pycache__/
 .ipynb_checkpoints/
 *.bin
 *.bin.gz
-docs/EXPERIMENT_LOG.md
+
+# local-only working folders
+docs/
+experiments/
+
+# editor, environment and OS files
+.vscode/
+.venv/
+venv/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# generated predictions (rebuild with the command in the README)
+results/final_predictions/
+
+# large generated files, in case they end up outside data/ or models/
+*.pkl
+*.npy
+*.pth
+*.ckpt
+
+# other editor and tool files
+.idea/
+.pytest_cache/
+*.egg-info/
+.env
+
+# local tool settings
+.claude/
+
+# fastText text-format vectors
+*.vec
+*.vec.gz
+
+# output of export_predictions.py (regenerable)
+results/test_cases/
+
+# manuscript copies, Office temp files and archives
+*.docx
+*.pdf
+~$*
+*.zip
+
+# more environment and tool files
+env/
+.conda/
+*.swp
+.coverage

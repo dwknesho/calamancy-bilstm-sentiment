@@ -1,3 +1,4 @@
+# Compares the training settings tried on the validation set (C0 to C5) and applies the selection rule.
 import quiet  # noqa: F401  (must be imported before torch)
 import argparse
 import json
@@ -20,8 +21,8 @@ GRID = {
 }
 
 
+# reads the validation results of one setting and finds the best epoch of each seed
 def load_runs(tagger, reg, label):
-    """Per-seed (macro_f1, best_epoch, train_acc_at_best, val_loss_at_best), or None if incomplete."""
     runs = []
     for s in DEV_SEEDS:
         path = os.path.join(results_dir(tagger, reg), label, f"seed_{s}", metrics_filename("val"))
@@ -34,10 +35,12 @@ def load_runs(tagger, reg, label):
     return runs
 
 
+# mean of one column of those results
 def mean_of(runs, i):
     return statistics.mean(r[i] for r in runs)
 
 
+# compares the settings and prints which one is chosen
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--tagger", default=DEFAULT_TAGGER)
