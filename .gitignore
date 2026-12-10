@@ -34,3 +34,25 @@ results/final_predictions/
 .pytest_cache/
 *.egg-info/
 .env
+
+# local tool settings
+.claude/
+
+# fastText text-format vectors
+*.vec
+*.vec.gz
+
+# output of export_predictions.py (regenerable)
+results/test_cases/
+
+# manuscript copies, Office temp files and archives
+*.docx
+*.pdf
+~$*
+*.zip
+
+# more environment and tool files
+env/
+.conda/
+*.swp
+.coverage
